@@ -4,6 +4,8 @@ Neue Einträge kommen unter „Neu“ (eine Zeile je Änderung, beginnend mit �
 daraus den Abschnitt der neuen Version; das Programm zeigt ihn bei „Nach Updates suchen“ an.
 
 ## Neu
+
+## 0.2.10 – 01.12.2026
 - Suche (Strg+F): Trefferzahl („3 / 17“) und Knöpfe ▲/▼ neben dem Suchfeld; im Feld Enter/Umschalt+Enter oder Pfeiltasten zum nächsten/vorherigen Treffer, Esc beendet die Suche
 - Nach dem Schließen eines Tabs konnte ein Fehler im Protokoll landen (interne Medien-Steuerung griff auf den geschlossenen Tab zu)
 
