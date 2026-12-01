@@ -31,6 +31,28 @@ from .page_view import PageView
 from .tabs import DocTab, EditorArea
 from .thumbnails import ThumbnailPanel
 
+class SearchEdit(QLineEdit):
+    """Suchfeld: Enter = nächster Treffer (returnPressed), Umschalt+Enter bzw. Pfeil hoch = vorheriger,
+    Pfeil runter = nächster, Esc = Suche beenden."""
+    step = Signal(int)
+    cancelled = Signal()
+
+    def keyPressEvent(self, event):
+        key, mods = event.key(), event.modifiers()
+        if key in (Qt.Key_Return, Qt.Key_Enter) and mods & Qt.ShiftModifier:
+            self.step.emit(-1)
+        elif key == Qt.Key_Up:
+            self.step.emit(-1)
+        elif key == Qt.Key_Down:
+            self.step.emit(1)
+        elif key == Qt.Key_Escape:
+            self.cancelled.emit()
+        else:
+            super().keyPressEvent(event)
+            return
+        event.accept()
+
+
 OPEN_FILTER = ("Dokumente (*.pdf *.xps *.oxps *.epub *.cbz *.fb2 *.png *.jpg *.jpeg *.tif *.tiff *.bmp);;"
                "PDF (*.pdf);;Alle Dateien (*)")
 
@@ -333,6 +355,7 @@ class MainWindow(QMainWindow):
             return  # Aufbau des Fensters noch nicht fertig
         self._search_results, self._search_text = [], ""
         tab.view.clear_search()
+        self._update_search_ui()
         self._update_title()
         self._on_page_changed(tab.view.current_page())
         self.zoom_label.setText(f"{tab.view.zoom * 100:.0f} %")
@@ -905,13 +928,40 @@ class MainWindow(QMainWindow):
             page.finish()
 
         # rechts in der Registerzeile: Suche und Vollbild (Hilfe und Feedback stehen im Menü „Datei“)
-        self.search_edit = QLineEdit()
+        self.search_edit = SearchEdit()
         self.search_edit.setPlaceholderText("Suchen (Strg+F)")
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.setFixedWidth(240)
         self.search_edit.addAction(I("search", 16), QLineEdit.LeadingPosition)
         self.search_edit.returnPressed.connect(self._search)
-        rb.add_right(self.search_edit)
+        self.search_edit.step.connect(self._search_step)
+        self.search_edit.cancelled.connect(self._cancel_search)
+        self.search_edit.textChanged.connect(self._search_text_changed)
+        # Trefferzahl („3 / 17“) und vorheriger/nächster Treffer direkt neben dem Feld
+        search_box = QWidget()
+        sl = QHBoxLayout(search_box)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(2)
+        sl.addWidget(self.search_edit)
+        self.search_count = QLabel()
+        self.search_count.setMinimumWidth(64)
+        self.search_count.setAlignment(Qt.AlignCenter)
+        self.search_count.setStyleSheet(f"color: {theme.TEXT_DIM.name()};")
+        sl.addWidget(self.search_count)
+        self.search_prev = QToolButton()
+        self.search_prev.setArrowType(Qt.UpArrow)
+        self.search_prev.setAutoRaise(True)
+        self.search_prev.setToolTip("Vorheriger Treffer (Umschalt+Enter, Pfeil hoch, Strg+Umschalt+G)")
+        self.search_prev.clicked.connect(lambda: self._search_step(-1))
+        sl.addWidget(self.search_prev)
+        self.search_next = QToolButton()
+        self.search_next.setArrowType(Qt.DownArrow)
+        self.search_next.setAutoRaise(True)
+        self.search_next.setToolTip("Nächster Treffer (Enter, Pfeil runter, Strg+G)")
+        self.search_next.clicked.connect(lambda: self._search_step(1))
+        sl.addWidget(self.search_next)
+        rb.add_right(search_box)
+        self._update_search_ui()
         rb.add_right(RibbonButton(self.act_fullscreen))  # auf jeder Registerkarte sichtbar
         name = self.qs.value("start/ribbon_tab", "last")  # Einstellung: fester Start-Tab oder der zuletzt offene
         if name not in self._ribbon_names:
@@ -2109,7 +2159,7 @@ class MainWindow(QMainWindow):
     def _search(self):
         text = self.search_edit.text().strip()
         if not text:
-            self.view.clear_search()
+            self._cancel_search(keep_focus=True)
             return
         if text == self._search_text and self._search_results:
             self._search_step(1)
@@ -2119,25 +2169,62 @@ class MainWindow(QMainWindow):
         if not self._search_results:
             self.statusBar().showMessage(f"„{text}“ nicht gefunden.", 3000)
             self.view.clear_search()
+            self._update_search_ui()
             return
         cur = self.view.current_page()
         self._search_index = next((i for i, (p, _) in enumerate(self._search_results) if p >= cur), 0)
         self._show_search()
 
     def _search_step(self, d):
-        if not self._search_results:
-            return self._search()
+        if not self._search_results or self.search_edit.text().strip() != self._search_text:
+            return self._search()  # neuer Suchbegriff (oder noch nicht gesucht): erst suchen
         self._search_index = (self._search_index + d) % len(self._search_results)
         self._show_search()
 
     def _show_search(self):
         self.view.show_search(self._search_results, self._search_index)
         self.statusBar().showMessage(f"Treffer {self._search_index + 1} von {len(self._search_results)}")
+        self._update_search_ui()
+
+    def _search_text_changed(self, text):
+        """Suchbegriff geändert: alte Trefferzahl gilt nicht mehr; Feld geleert = Suche beenden."""
+        if not text.strip():
+            self._cancel_search(keep_focus=True)
+        else:
+            self._update_search_ui()
+
+    def _cancel_search(self, keep_focus=False):
+        """Esc im Suchfeld (bzw. Feld geleert): Markierungen weg, Zähler weg; Esc gibt das Dokument wieder frei."""
+        self._search_results, self._search_text, self._search_index = [], "", -1
+        if self.tab is not None:
+            self.view.clear_search()
+        self._update_search_ui()
+        if not keep_focus and self.tab is not None:
+            self.view.setFocus()
+
+    def _update_search_ui(self):
+        """Trefferzahl und Pfeil-Knöpfe am Suchfeld."""
+        if not hasattr(self, "search_count"):
+            return
+        text = self.search_edit.text().strip()
+        current = bool(text) and text == self._search_text
+        if current and self._search_results:
+            self.search_count.setText(f"{self._search_index + 1} / {len(self._search_results)}")
+            self.search_count.setToolTip(f"Treffer {self._search_index + 1} von {len(self._search_results)}")
+        elif current:
+            self.search_count.setText("Kein Treffer")
+            self.search_count.setToolTip(f"„{text}“ kommt im Dokument nicht vor")
+        else:
+            self.search_count.setText("")
+            self.search_count.setToolTip("")
+        self.search_prev.setEnabled(bool(text))
+        self.search_next.setEnabled(bool(text))
 
     # ================================================================ Status
     def _on_doc_changed(self, structural):
         self._search_results = []
         self._search_text = ""
+        self._update_search_ui()
         self._update_actions()
         self._update_title()
         self._on_page_changed(self.view.current_page())
@@ -2257,7 +2344,9 @@ class MainWindow(QMainWindow):
                   "Umbenennen/Entfernen<br>",
                   "Löschen: über Zeichnungen hin und her kritzeln (Text und Bilder bleiben)<br>",
                   "Formen übernehmen Farbe und Dicke des zuletzt gewählten Stifts<br>",
-                  "Suchen: Strg+F, nächster Treffer mit Enter oder Strg+G, vorheriger mit Strg+Umschalt+G<br>",
+                  "Suchen: Strg+F – neben dem Feld stehen Trefferzahl und ▲/▼; nächster Treffer mit Enter, "
+                  "Pfeil runter oder Strg+G, vorheriger mit Umschalt+Enter, Pfeil hoch oder Strg+Umschalt+G; "
+                  "Esc beendet die Suche<br>",
                   "Bild als Seite: Format, Rand (weiß/schwarz/Vorlage), Strecken/Füllen und Zuschneiden; später ändern "
                   "über Rechtsklick → Bildseite bearbeiten oder Seiten → Bildseite<br>",
                   "Einstellungen: Datei → Einstellungen (Strg+,)<br>",
